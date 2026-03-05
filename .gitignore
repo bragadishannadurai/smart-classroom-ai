@@ -1,0 +1,12 @@
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+*.h5
+
+# Virtual environment
+venv/
+.env
+/__pycache__/
+ai-engine/mobile_detection/__pycache__/yolo_detector.cpython-39.pyc
+ai-engine/sleep_detection/eye_model.h5

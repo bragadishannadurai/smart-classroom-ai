@@ -1,72 +1,109 @@
-from deep_sort_realtime.deepsort_tracker import DeepSort
+import numpy as np
+from scipy.spatial import distance as dist
 
-# ==============================
-# Initialize DeepSORT
-# ==============================
 
-tracker = DeepSort(
-    max_age=30,
-    n_init=2,
-    max_cosine_distance=0.3
-)
+class FaceTracker:
 
-# ==============================
-# Tracking Function
-# ==============================
+    def __init__(self, max_disappeared=20):
 
-def track_faces(face_results, frame):
+        self.next_id = 0
+        self.objects = {}
+        self.disappeared = {}
 
-    detections = []
+        self.max_disappeared = max_disappeared
 
-    for person in face_results:
 
-        box = person.get("box")
+    def register(self, centroid, data):
 
-        # SAFE BOX CHECK
-        if not isinstance(box, (list, tuple)) or len(box) != 4:
-            continue
+        self.objects[self.next_id] = {
+            "centroid": centroid,
+            "data": data
+        }
 
-        left, top, right, bottom = box
+        self.disappeared[self.next_id] = 0
+        self.next_id += 1
 
-        w = right - left
-        h = bottom - top
 
-        detections.append((
-            [left, top, w, h],
-            0.99,
-            person
-        ))
+    def deregister(self, object_id):
 
-    tracks = tracker.update_tracks(detections, frame=frame)
+        del self.objects[object_id]
+        del self.disappeared[object_id]
 
-    tracked_people = []
 
-    for track in tracks:
+    def update(self, detections):
 
-        if not track.is_confirmed():
-            continue
+        if len(detections) == 0:
 
-        track_id = track.track_id
+            for object_id in list(self.disappeared.keys()):
 
-        l, t, r, b = track.to_ltrb()
+                self.disappeared[object_id] += 1
 
-        # convert to integers
-        l = int(l)
-        t = int(t)
-        r = int(r)
-        b = int(b)
+                if self.disappeared[object_id] > self.max_disappeared:
+                    self.deregister(object_id)
 
-        person_data = track.det_conf
+            return self.objects
 
-        # SAFE CHECK
-        if not isinstance(person_data, dict):
-            continue
 
-        tracked_people.append({
-            "track_id": track_id,
-            "name": person_data.get("name"),
-            "student_code": person_data.get("student_code"),
-            "box": (l, t, r, b)
-        })
+        input_centroids = np.zeros((len(detections), 2), dtype="int")
 
-    return tracked_people
+        for (i, det) in enumerate(detections):
+
+            (left, top, right, bottom) = det["box"]
+
+            cX = int((left + right) / 2.0)
+            cY = int((top + bottom) / 2.0)
+
+            input_centroids[i] = (cX, cY)
+
+
+        if len(self.objects) == 0:
+
+            for i in range(len(detections)):
+                self.register(input_centroids[i], detections[i])
+
+        else:
+
+            object_ids = list(self.objects.keys())
+            object_centroids = [self.objects[obj]["centroid"] for obj in object_ids]
+
+            D = dist.cdist(np.array(object_centroids), input_centroids)
+
+            rows = D.min(axis=1).argsort()
+            cols = D.argmin(axis=1)[rows]
+
+            used_rows = set()
+            used_cols = set()
+
+            for (row, col) in zip(rows, cols):
+
+                if row in used_rows or col in used_cols:
+                    continue
+
+                object_id = object_ids[row]
+
+                self.objects[object_id]["centroid"] = input_centroids[col]
+                self.objects[object_id]["data"] = detections[col]
+
+                self.disappeared[object_id] = 0
+
+                used_rows.add(row)
+                used_cols.add(col)
+
+
+            unused_rows = set(range(0, D.shape[0])).difference(used_rows)
+
+            for row in unused_rows:
+
+                object_id = object_ids[row]
+                self.disappeared[object_id] += 1
+
+                if self.disappeared[object_id] > self.max_disappeared:
+                    self.deregister(object_id)
+
+
+            unused_cols = set(range(0, len(detections))).difference(used_cols)
+
+            for col in unused_cols:
+                self.register(input_centroids[col], detections[col])
+
+        return self.objects
